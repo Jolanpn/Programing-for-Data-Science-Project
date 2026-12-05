@@ -3,6 +3,7 @@ import plotly.express as px
 import streamlit as st
 from mlxtend.frequent_patterns import apriori, association_rules
 from sklearn.cluster import KMeans
+from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 from statsmodels.tsa.holtwinters import ExponentialSmoothing
 
@@ -86,22 +87,50 @@ def query_3(df, city, months=24):
 
 
 # Function for query 4 (spatial): group the stations with a similar climate
-# Input: cleaned DataFrame, number of groups
-# Output: table with one row per station, its indicators and its group
-def query_4(df, k=2):
+# Input: cleaned DataFrame
+# Output: (table with one row per station, its 7 indicators and its group,
+#          table of the standardized indicators, silhouette score of the k kept)
+#         same method as the notebook: 7 indicators, standardization, K-Means, k chosen with the silhouette
+def query_4(df):
+    df = df.assign(DEWP_C=(df["DEWP"].replace(9999.9, None).astype(float) - 32) * 5 / 9)
     table = df.groupby("CITY").agg(
         mean_temp_c=("TEMP_C", "mean"),
-        rain_mm_per_day=("RAIN_MM", "mean"),
-        fog_days=("FOG", "mean"),
-        thunder_days=("THUNDER", "mean"),
-        wind=("WDSP", "mean"),
+        mean_dewp_c=("DEWP_C", "mean"),
+        mean_wind_kn=("WDSP", "mean"),
+        rain_days_pct=("RAIN", "mean"),
+        fog_days_pct=("FOG", "mean"),
+        thunder_days_pct=("THUNDER", "mean"),
         lat=("LATITUDE", "first"),
         lon=("LONGITUDE", "first"),
-    ).reset_index()
-    indicators = ["mean_temp_c", "rain_mm_per_day", "fog_days", "thunder_days", "wind"]
-    scaled = StandardScaler().fit_transform(table[indicators])
-    table["group"] = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(scaled).astype(str)
-    return table.round(2)
+    )
+    for col in ["rain_days_pct", "fog_days_pct", "thunder_days_pct"]:
+        table[col] = table[col] * 100
+    # total rain of each year, then the mean over the years
+    table["annual_rain_mm"] = df.groupby(["CITY", "YEAR"])["RAIN_MM"].sum().groupby("CITY").mean()
+    indicators = ["mean_temp_c", "mean_dewp_c", "mean_wind_kn", "rain_days_pct",
+                  "fog_days_pct", "thunder_days_pct", "annual_rain_mm"]
+    scaled = pd.DataFrame(StandardScaler().fit_transform(table[indicators]), index=table.index, columns=indicators)
+    # the silhouette needs 2 <= k <= number of stations - 1
+    best_k, best_score = 2, -1
+    for k in range(2, len(table)):
+        labels = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(scaled)
+        score = silhouette_score(scaled, labels)
+        if score > best_score:
+            best_k, best_score, best_labels = k, score, labels
+    table["group"] = ["group " + str(g + 1) for g in best_labels]
+    return table.reset_index().round(2), scaled.round(2), round(best_score, 2)
+
+
+# Function for query 4: distance between the standardized profiles of every pair of stations
+# Input: table of the standardized indicators (second output of query_4)
+# Output: square table city x city of the Euclidean distances (0 = identical climate)
+def station_distances(scaled):
+    cities = scaled.index
+    dist = pd.DataFrame(index=cities, columns=cities, dtype=float)
+    for a in cities:
+        for b in cities:
+            dist.loc[a, b] = ((scaled.loc[a] - scaled.loc[b]) ** 2).sum() ** 0.5
+    return dist.round(2)
 
 
 # Page
@@ -134,7 +163,14 @@ with tab3:
     st.plotly_chart(fig)
 
 with tab4:
-    st.write("Stations grouped by similar climate (K-Means). With only 3 stations, the groups are only an example.")
-    stations = query_4(data)
-    st.plotly_chart(px.scatter_geo(stations, lat="lat", lon="lon", color="group", text="CITY", scope="north america"))
+    st.write("Stations grouped by similar climate: 7 standardized indicators, K-Means, number of groups chosen with the silhouette score.")
+    stations, scaled, silhouette = query_4(data)
+    st.write(f"**Silhouette score:** {silhouette} (above 0.5 the groups are well separated). With only 3 stations, only k = 2 can be tested.")
+    st.plotly_chart(px.scatter_geo(stations, lat="lat", lon="lon", color="group", text="CITY", scope="usa",
+                                   title="Position of the stations, coloured by climate group"))
+    profile = scaled.reset_index().melt(id_vars="CITY", var_name="indicator", value_name="z_score")
+    st.plotly_chart(px.bar(profile, x="indicator", y="z_score", color="CITY", barmode="group",
+                           title="Climate profile of each station (standardized indicators, 0 = mean of the stations)"))
+    st.plotly_chart(px.imshow(station_distances(scaled), text_auto=True, color_continuous_scale="Blues",
+                              title="Distance between the climate profiles (0 = identical climate)"))
     st.dataframe(stations, hide_index=True)
