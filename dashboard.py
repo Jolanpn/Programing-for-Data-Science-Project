@@ -23,10 +23,6 @@ TEAM = "NALLET--PANG Jolan, THEBAUD-PERRIER Tony, DOSSA Cécilia Sessi, KADJI DI
 DEFINITION_CELLS = ("# Function", "# Missing-value codes", "# Names of the months",
                     "# Items of query 2", "# The 7 climate indicators")
 
-
-# Function to load the functions of the notebook into this script
-# Input: path of the notebook
-# Output: none (the functions and constants of the notebook become usable here)
 def load_notebook_functions(path="main.ipynb"):
     with open(path, encoding="utf-8") as f:
         notebook = json.load(f)
